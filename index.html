@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>카시트 흔들림 측정</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#f5f6f4;color:#1c2321}
+main{max-width:520px;margin:auto;padding:16px}
+h1{font-size:20px}h2{font-size:15px;margin:22px 0 8px}
+p,li{font-size:13px;line-height:1.6;color:#4b5552}
+button{width:100%;padding:16px;font-size:17px;border:0;border-radius:12px;background:#1f6f5c;color:#fff;margin:6px 0}
+button.sub{background:#dfe5e2;color:#1c2321;font-size:14px;padding:11px}
+input{width:100%;box-sizing:border-box;padding:11px;font-size:15px;border:1px solid #ccd3d0;border-radius:10px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.card{background:#fff;border-radius:12px;padding:12px}
+.card b{display:block;font-size:24px}.card span{font-size:12px;color:#66716d}
+canvas{width:100%;height:150px;background:#fff;border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:12px;background:#fff}
+td,th{padding:7px 5px;border-bottom:1px solid #e6eae8;text-align:right}
+td:first-child,th:first-child{text-align:left}
+#status{font-weight:600}
+#map{height:340px;border-radius:12px;background:#e6eae8}
+.dot{display:inline-block;width:10px;height:10px;border-radius:5px;margin:0 4px 0 10px}
+#runs tr[data-i]{cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+<h1>카시트 흔들림 측정</h1>
+<p><b>아기를 태우지 않고</b> 쓰는 사전 주행용입니다. 흔들림을 비교하는 도구이며, 아기에게 안전한지는 판정하지 않습니다.</p>
+<ul>
+<li>카시트에 3~4kg 무게(쌀 봉지 등)를 벨트로 고정합니다.</li>
+<li>휴대폰은 카시트 바닥면에 흔들리지 않게 단단히 붙입니다.</li>
+<li>정차 중에 시작하고, 주행 중에는 조작하지 않습니다. 화면은 켜 둡니다.</li>
+</ul>
+<input id="name" placeholder="기록 이름 (예: 국도 경로, 뒷좌석 오른쪽)">
+<button class="sub" id="check">작동 점검 (측정 전에 한 번)</button>
+<p id="guide"></p>
+<table id="result"></table>
+<button id="start">측정 시작</button>
+<p id="status">대기 중</p>
+<div class="grid">
+<div class="card"><span>현재 흔들림 (m/s²)</span><b id="now">-</b></div>
+<div class="card"><span>전체 평균 흔들림 (m/s²)</span><b id="avg">-</b></div>
+<div class="card"><span>위아래 충격 횟수</span><b id="bumps">0</b></div>
+<div class="card"><span>급제동·급가속·급회전</span><b id="harsh">0</b></div>
+</div>
+<h2>지도: 어디서 흔들렸나</h2>
+<div id="map"></div>
+<p><span class="dot" style="background:#2e8b57"></span>약함 (0.8 미만)<span class="dot" style="background:#e69500"></span>보통 (0.8~1.5)<span class="dot" style="background:#d33"></span>심함 (1.5 이상)<br>점을 누르면 충격·급조작 크기가 보입니다. 색 구분도 비교용 임의 기준입니다.</p>
+<h2>시간별 흔들림</h2>
+<canvas id="chart" width="1000" height="300"></canvas>
+<h2>충격이 컸던 지점</h2>
+<table id="events"></table>
+<button class="sub" id="csv">이번 기록 CSV 저장</button>
+<h2>기록 비교 <small>(누르면 지도에 다시 표시)</small></h2>
+<table id="runs"></table>
+<p>충격은 위아래 3.0m/s² 이상, 급조작은 옆·앞뒤 2.5m/s²가 0.5초 평균으로 넘을 때 셉니다. 이 값은 비교용으로 임의로 정한 것이며 의학 기준이 아닙니다. 휴대폰 센서 값이라 정밀 계측(ISO 2631)과는 다릅니다.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const BUMP=3.0,HARSH=2.5;
+let on=false,run,win,grav,pos=null,watch,lock,lastBump,harshOn,hbuf,timer,got;
+
+const color=v=>v<0.8?'#2e8b57':v<1.5?'#e69500':'#d33';
+let map,layer,drawnT=0,drawnE=0,fix=0;
+if(window.L){
+  map=L.map('map').setView([35.82,127.15],10);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(map);
+  layer=L.layerGroup().addTo(map);
+}else $('map').textContent='지도를 불러오지 못했습니다. 측정은 계속할 수 있습니다.';
+function clearMap(){if(layer)layer.clearLayers();drawnT=drawnE=0;}
+function drawMap(r,fit){
+  if(!layer)return;
+  const t=r.track||[];
+  for(;drawnT<t.length;drawnT++){
+    const p=t[drawnT],q=t[drawnT-1];
+    if(!p)continue;
+    if(q)L.polyline([q,p],{color:color(r.series[drawnT]),weight:6}).addTo(layer);
+    else L.circleMarker(p,{radius:3,color:color(r.series[drawnT])}).addTo(layer);
+  }
+  for(;drawnE<r.events.length;drawnE++){
+    const e=r.events[drawnE];
+    if(e.pos)L.circleMarker(e.pos,{radius:7,color:'#222',weight:2,fillColor:e.type==='충격'?'#d33':'#7b3fbf',fillOpacity:1}).bindPopup(`${e.type} ${e.v} m/s²`).addTo(layer);
+  }
+  const pts=t.filter(Boolean);
+  if(pts.length){
+    if(fit)map.fitBounds(pts,{padding:[20,20],maxZoom:16});
+    else map.setView(pts[pts.length-1],Math.max(map.getZoom(),15));
+  }
+}
+const freshPos=()=>Date.now()-fix<5000?pos:null;
+function reset(){
+  run={name:$('name').value.trim()||new Date().toLocaleString('ko-KR'),t0:Date.now(),sum:0,n:0,bumps:0,harsh:0,peak:0,series:[],track:[],events:[]};
+  clearMap();
+  win=[];grav=null;lastBump=0;harshOn=false;hbuf=[];got=false;
+}
+function motion(e){
+  const g=e.accelerationIncludingGravity,a=e.acceleration;
+  if(!g||g.x==null)return;
+  got=true;
+  let lin,gv;
+  if(a&&a.x!=null){lin=[a.x,a.y,a.z];gv=[g.x-a.x,g.y-a.y,g.z-a.z];}
+  else{
+    const r=[g.x,g.y,g.z];
+    grav=grav?grav.map((v,i)=>v+(r[i]-v)*0.005):r;
+    gv=grav;lin=r.map((v,i)=>v-grav[i]);
+  }
+  const gm=Math.hypot(...gv)||1,u=gv.map(v=>v/gm);
+  const vert=lin[0]*u[0]+lin[1]*u[1]+lin[2]*u[2];
+  const h=lin.map((v,i)=>v-vert*u[i]);
+  const total=Math.hypot(...lin),now=Date.now(),sec=Math.round((now-run.t0)/1000);
+  win.push(total*total);run.sum+=total*total;run.n++;
+  run.peak=Math.max(run.peak,total);
+  if(Math.abs(vert)>=BUMP&&now-lastBump>1000){lastBump=now;run.bumps++;addEvent(sec,'충격',Math.abs(vert));}
+  hbuf.push([now,h]);
+  while(hbuf.length&&now-hbuf[0][0]>500)hbuf.shift();
+  const m=[0,1,2].map(i=>hbuf.reduce((s,x)=>s+x[1][i],0)/hbuf.length);
+  const hm=Math.hypot(...m);
+  if(hbuf.length>10&&hm>=HARSH&&!harshOn){harshOn=true;run.harsh++;addEvent(sec,'급조작',hm);}
+  if(hm<HARSH*0.6)harshOn=false;
+}
+function addEvent(t,type,v){run.events.push({t,type,v:+v.toFixed(1),pos:freshPos()});}
+function tick(){
+  if(!got){$('status').textContent='센서 값이 들어오지 않습니다. 권한과 https 주소를 확인하세요.';return;}
+  $('status').textContent='측정 중 · '+Math.round((Date.now()-run.t0)/1000)+'초'+(freshPos()?'':' · 위치 신호 없음');
+  if(win.length){
+    const r=Math.sqrt(win.reduce((a,b)=>a+b,0)/win.length);win=[];
+    run.series.push(+r.toFixed(2));run.track.push(freshPos());
+    $('now').textContent=r.toFixed(2);
+  }
+  show();drawMap(run);
+}
+function show(){
+  $('avg').textContent=run.n?Math.sqrt(run.sum/run.n).toFixed(2):'-';
+  $('bumps').textContent=run.bumps;$('harsh').textContent=run.harsh;
+  const c=$('chart').getContext('2d'),s=run.series,max=Math.max(2,...s);
+  c.clearRect(0,0,1000,300);c.strokeStyle='#1f6f5c';c.lineWidth=3;c.beginPath();
+  s.forEach((v,i)=>{const x=i/Math.max(1,s.length-1)*1000,y=290-v/max*260;i?c.lineTo(x,y):c.moveTo(x,y);});
+  c.stroke();c.fillStyle='#66716d';c.font='26px sans-serif';c.fillText(max.toFixed(1)+' m/s²',8,28);
+  $('events').innerHTML='<tr><th>시각</th><th>종류</th><th>크기</th><th>위치</th></tr>'+
+    [...run.events].sort((a,b)=>b.v-a.v).slice(0,10).map(e=>`<tr><td>${Math.floor(e.t/60)}분 ${e.t%60}초</td><td>${e.type}</td><td>${e.v}</td><td>${e.pos?`<a target="_blank" href="https://map.kakao.com/link/map/${e.pos[0]},${e.pos[1]}">지도</a>`:'-'}</td></tr>`).join('');
+}
+function load(){try{return JSON.parse(localStorage.getItem('runs'))||[]}catch{return[]}}
+function listRuns(){
+  const esc=s=>s.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+  $('runs').innerHTML='<tr><th>이름</th><th>시간</th><th>평균</th><th>충격</th><th>급조작</th></tr>'+
+    load().map((r,i)=>`<tr data-i="${i}"><td>${esc(r.name)}</td><td>${r.min}분</td><td>${r.avg}</td><td>${r.bumps}</td><td>${r.harsh}</td></tr>`).join('');
+}
+async function start(){
+  try{
+    if(window.DeviceMotionEvent&&DeviceMotionEvent.requestPermission&&await DeviceMotionEvent.requestPermission()!=='granted'){
+      $('status').textContent='동작 센서 권한이 거부됐습니다.';return;
+    }
+  }catch{$('status').textContent='동작 센서 권한을 요청하지 못했습니다.';return;}
+  reset();on=true;pos=null;fix=0;
+  addEventListener('devicemotion',motion);
+  if(navigator.geolocation)watch=navigator.geolocation.watchPosition(p=>{if(p.coords.accuracy>50)return;fix=Date.now();pos=[+p.coords.latitude.toFixed(5),+p.coords.longitude.toFixed(5)];},()=>{},{enableHighAccuracy:true});
+  try{lock=await navigator.wakeLock.request('screen')}catch{}
+  timer=setInterval(tick,1000);
+  $('start').textContent='측정 종료';$('status').textContent='측정 중';
+}
+function stop(){
+  on=false;removeEventListener('devicemotion',motion);clearInterval(timer);
+  if(watch!=null)navigator.geolocation.clearWatch(watch);
+  if(lock)lock.release().catch(()=>{});
+  $('start').textContent='측정 시작';$('status').textContent='측정 완료';
+  if(!run.n){$('status').textContent='기록된 센서 값이 없습니다.';return;}
+  show();clearMap();drawMap(run,true);
+  const all=load();
+  all.unshift({name:run.name,min:((Date.now()-run.t0)/60000).toFixed(0),avg:Math.sqrt(run.sum/run.n).toFixed(2),bumps:run.bumps,harsh:run.harsh,data:run});
+  const keep=all.slice(0,20);
+  while(keep.length){try{localStorage.setItem('runs',JSON.stringify(keep));break;}catch{keep.pop();}}
+  listRuns();
+}
+$('runs').onclick=e=>{
+  const tr=e.target.closest('tr[data-i]');
+  if(!tr||on)return;
+  const d=load()[tr.dataset.i].data;
+  if(!d)return;
+  run=d;show();clearMap();drawMap(run,true);
+  $('status').textContent='지난 기록: '+d.name;
+  $('map').scrollIntoView({behavior:'smooth'});
+};
+$('start').onclick=()=>on?stop():start();
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function collect(sec,text){
+  const out=[];
+  const f=e=>{const g=e.accelerationIncludingGravity,a=e.acceleration;
+    if(g&&g.x!=null)out.push({g:[g.x,g.y,g.z],a:a&&a.x!=null?[a.x,a.y,a.z]:null});};
+  addEventListener('devicemotion',f);
+  for(let i=sec;i>0;i--){$('guide').textContent=`${text} (${i}초)`;await sleep(1000);}
+  removeEventListener('devicemotion',f);
+  return out;
+}
+function moves(d){
+  const mean=[0,1,2].map(i=>d.reduce((s,x)=>s+x.g[i],0)/d.length);
+  return d.map(x=>Math.hypot(...(x.a||x.g.map((v,i)=>v-mean[i]))));
+}
+function gpsOnce(){
+  return new Promise(res=>{
+    if(!navigator.geolocation)return res(null);
+    let best=null,id;
+    const done=()=>{navigator.geolocation.clearWatch(id);clearTimeout(t);res(best);};
+    const t=setTimeout(done,20000);
+    id=navigator.geolocation.watchPosition(p=>{
+      if(best==null||p.coords.accuracy<best)best=p.coords.accuracy;
+      if(best<=50)done();
+    },()=>{},{enableHighAccuracy:true});
+  });
+}
+async function check(){
+  if(on)return;
+  $('check').disabled=$('start').disabled=true;
+  $('result').innerHTML='';
+  let failed=0;
+  const add=(name,ok,note)=>{if(!ok)failed++;
+    $('result').insertAdjacentHTML('beforeend',`<tr><td>${ok?'✅':'❌'} ${name}</td><td>${note}</td></tr>`);};
+  try{
+    let allowed=!!window.DeviceMotionEvent;
+    try{if(allowed&&DeviceMotionEvent.requestPermission)allowed=await DeviceMotionEvent.requestPermission()==='granted';}catch{allowed=false;}
+    add('동작 센서 권한',allowed,allowed?'허용':'브라우저 설정과 https 주소 확인');
+    if(allowed){
+      await collect(3,'휴대폰을 평평한 곳에 두고 손을 떼세요');
+      const still=await collect(5,'그대로 가만히 두세요');
+      const hz=Math.round(still.length/5);
+      add('센서 수신',hz>=30,`초당 ${hz}회`+(hz>=30?'':' (30회 이상 필요)'));
+      if(still.length){
+        const rms=Math.sqrt(moves(still).reduce((s,v)=>s+v*v,0)/still.length);
+        add('가만히 둘 때',rms<0.3,rms.toFixed(2)+' m/s²'+(rms<0.3?'':' (흔들림 없는 곳에서 다시)'));
+        const shake=await collect(5,'이제 손에 들고 위아래로 흔드세요');
+        const peak=shake.length?Math.max(...moves(shake)):0;
+        add('흔들기 감지',peak>=3,'최대 '+peak.toFixed(1)+' m/s²'+(peak>=3?'':' (더 세게 다시)'));
+      }
+    }
+    $('guide').textContent='위치를 확인하는 중입니다 (최대 20초)';
+    const acc=await gpsOnce();
+    add('GPS',acc!=null&&acc<=50,acc==null?'신호 없음 (권한 확인, 창가나 야외에서)':'오차 약 '+Math.round(acc)+'m');
+    let awake=false;
+    try{const l=await navigator.wakeLock.request('screen');awake=true;await l.release();}catch{}
+    add('화면 켜짐 유지',awake,awake?'가능':'자동 잠금을 "안 함"으로 설정');
+    let saved=false;
+    try{localStorage.setItem('check','1');saved=localStorage.getItem('check')==='1';localStorage.removeItem('check');}catch{}
+    add('기록 저장',saved,saved?'가능':'사생활 보호 모드를 끄세요');
+    add('지도',!!layer&&!!document.querySelector('#map img.leaflet-tile-loaded'),document.querySelector('#map img.leaflet-tile-loaded')?'배경 표시됨':'인터넷 연결 확인');
+    $('guide').textContent=failed?`❌ ${failed}개 항목을 확인한 뒤 다시 점검하세요.`:'✅ 모두 통과했습니다. 카시트에 고정하고 측정을 시작하세요.';
+  }finally{$('check').disabled=$('start').disabled=false;}
+}
+$('check').onclick=check;
+$('csv').onclick=()=>{
+  if(!run)return;
+  const rows=['순번,흔들림RMS,위도,경도',...run.series.map((v,i)=>`${i+1},${v},${run.track?.[i]?.join(',')??','}`),'','초,종류,크기,위도,경도',...run.events.map(e=>`${e.t},${e.type},${e.v},${e.pos?e.pos.join(','):','}`)];
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['﻿'+rows.join('\n')],{type:'text/csv'}));
+  a.download='carseat.csv';a.click();
+};
+document.addEventListener('visibilitychange',async()=>{if(on&&!document.hidden)try{lock=await navigator.wakeLock.request('screen')}catch{}});
+listRuns();
+</script>
+</body>
+</html>
