@@ -52,7 +52,10 @@ td:first-child,th:first-child{text-align:left}
 </div>
 <h2>지도: 어디서 흔들렸나</h2>
 <div id="map"></div>
-<p><span class="dot" style="background:#2e8b57"></span>약함 (0.8 미만)<span class="dot" style="background:#e69500"></span>보통 (0.8~1.5)<span class="dot" style="background:#d33"></span>심함 (1.5 이상)<br>점을 누르면 충격·급조작 크기가 보입니다. 색 구분도 비교용 임의 기준입니다.</p>
+<div style="height:12px;border-radius:6px;background:linear-gradient(90deg,#2e8b57,#f2c200,#d33)"></div>
+<p style="display:flex;justify-content:space-between;margin:2px 0"><span id="lo"></span><span id="mid"></span><span id="hi"></span></p>
+<div class="grid"><div><small>초록 기준값 (m/s²)</small><input id="low" type="number" step="0.1" min="0"></div><div><small>빨강 기준값 (m/s²)</small><input id="high" type="number" step="0.1" min="0.2"></div></div>
+<p>값을 바꾸면 지도·그래프·결과 사진에 바로 적용되고, 이 휴대폰에 저장됩니다. 기록끼리 비교하려면 기준을 한 번 정한 뒤 바꾸지 마세요. 점을 누르면 충격·급조작 크기가 보입니다. 색은 비교용이며 아기 안전 기준이 아닙니다.</p>
 <h2>시간별 흔들림 <small>(그래프를 누르면 지도에 위치 표시)</small></h2>
 <canvas id="chart" width="1000" height="300"></canvas>
 <p id="picked"></p>
@@ -73,7 +76,13 @@ const $=id=>document.getElementById(id);
 const BUMP=3.0,HARSH=2.5;
 let on=false,run,win,grav,pos=null,watch,lock,lastBump,harshOn,hbuf,timer,got;
 
-const color=v=>v<0.8?'#2e8b57':v<1.5?'#e69500':'#d33';
+let LOW=0,HIGH=2;
+try{const c=JSON.parse(localStorage.getItem('scale'));if(c&&c.low>=0&&c.high>c.low+0.1){LOW=c.low;HIGH=c.high;}}catch{}
+const STOPS=[[46,139,87],[242,194,0],[211,51,51]];
+const color=v=>{
+  const t=Math.max(0,Math.min(1,(v-LOW)/(HIGH-LOW)))*2,k=t<1?0:1,A=STOPS[k],B=STOPS[k+1],f=t-k;
+  return 'rgb('+A.map((x,i)=>Math.round(x+(B[i]-x)*f)).join(',')+')';
+};
 let map,layer,drawnT=0,drawnE=0,fix=0;
 if(window.L){
   map=L.map('map').setView([35.82,127.15],10);
@@ -209,7 +218,8 @@ async function makeReport(){
   c.font='28px sans-serif';
   topSpots(r).forEach((i,n)=>c.fillText(`${n+1}번  ${clock(r,i)}  ·  ${r.series[i]} m/s²${r.track?.[i]?'':'  (위치 없음)'}`,40,1512+n*48));
   c.font='24px sans-serif';c.fillStyle='#4b5552';
-  c.fillText('초록 0.8 미만 · 주황 0.8~1.5 · 빨강 1.5 이상 (m/s²)',40,1790);
+  const g=c.createLinearGradient(40,1762,440,1762);g.addColorStop(0,color(LOW));g.addColorStop(.5,color((LOW+HIGH)/2));g.addColorStop(1,color(HIGH));
+  c.fillStyle=g;c.fillRect(40,1755,400,16);c.fillStyle='#4b5552';c.fillText(`${LOW} → ${+((LOW+HIGH)/2).toFixed(2)} → ${HIGH} m/s² 이상`,460,1772);
   c.fillText('비교용 임의 기준이며 아기 안전 판정이 아닙니다.',40,1830);
   $('reportImg').src=cv.toDataURL('image/png');
   $('reportMsg').textContent='아래 사진을 길게 눌러 "사진에 저장"하세요. 사진에 이동 경로가 담기니 공유할 때 주의하세요.'+(missing?' (지도 배경 일부를 불러오지 못했습니다.)':'');
@@ -371,6 +381,20 @@ async function check(){
 }
 $('check').onclick=check;
 $('report').onclick=makeReport;
+function scaleUI(){
+  $('low').value=LOW;$('high').value=HIGH;
+  $('lo').textContent=LOW;$('mid').textContent=+((LOW+HIGH)/2).toFixed(2);$('hi').textContent=HIGH+' m/s² 이상';
+}
+function setScale(){
+  const l=parseFloat($('low').value),h=parseFloat($('high').value);
+  if(!(l>=0&&h>l+0.1)){scaleUI();return;}
+  LOW=l;HIGH=h;scaleUI();
+  try{localStorage.setItem('scale',JSON.stringify({low:l,high:h}));}catch{}
+  if(run&&!on&&run.series.length){clearMap();show();drawMap(run,true);showTops();}
+  else if(run)show();
+}
+$('low').onchange=$('high').onchange=setScale;
+scaleUI();
 $('chart').onclick=e=>{
   if(on||!run||!run.series.length)return;
   const b=$('chart').getBoundingClientRect();
